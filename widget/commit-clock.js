@@ -3,17 +3,16 @@
 // 1. Install the free "Scriptable" app from the iOS App Store.
 // 2. Open Scriptable, tap "+", paste this entire file in, and name it
 //    "Commit Clock".
-// 3. Set RAW_URL below to your repo's raw stats.json URL (see README).
+// 3. Set STATS_URL below to your Cloudflare Worker's /stats endpoint.
 // 4. Long-press your home screen -> "+" -> Scriptable -> add a Small or Medium
 //    widget -> long-press it -> Edit Widget -> Script: "Commit Clock".
 //
-// The widget reads the JSON published by the GitHub Action. No token needed
-// on the phone. It caches the last good response so it still shows something
-// if the network hiccups.
+// The widget reads the JSON served by the Worker (which the GitHub App keeps
+// fresh on every push). No token needed on the phone. It caches the last good
+// response so it still shows something if the network hiccups.
 // ----------------------------------------------------------------------------
 
-const RAW_URL =
-  "https://raw.githubusercontent.com/YOUR_GITHUB_USERNAME/git-commit-clock/main/data/stats.json";
+const STATS_URL = "https://commit-clock.YOUR_SUBDOMAIN.workers.dev/stats";
 
 // --- palette (GitHub dark) --------------------------------------------------
 const BG = new Color("#0d1117");
@@ -30,7 +29,7 @@ async function getStats() {
   const fm = FileManager.local();
   const cachePath = fm.joinPath(fm.cacheDirectory(), "commit-clock.json");
   try {
-    const req = new Request(`${RAW_URL}?t=${Date.now()}`); // bust CDN cache
+    const req = new Request(`${STATS_URL}?t=${Date.now()}`); // bust any cache
     req.timeoutInterval = 12;
     const data = await req.loadJSON();
     fm.writeString(cachePath, JSON.stringify(data));
