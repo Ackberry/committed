@@ -1,60 +1,68 @@
 # Commit Clock
 
-Tracks GitHub commits against a daily target and surfaces a running
-ahead/behind "bank" on an iPhone widget — updated in real time via a GitHub App
-webhook.
+Multi-user web app: track GitHub commits against a daily target and show a
+running ahead/behind "bank" on an iPhone widget, updated in real time via a
+per-user GitHub App webhook.
 
-## Architecture (webhook + GitHub App, account-wide)
+## Architecture
 
 ```
-push to ANY repo -> GitHub App -> Cloudflare Worker -> Workers KV -> widget
+Browser - Sign in with GitHub (OAuth) -> Next.js (Vercel) -> Postgres
+        - Install GitHub App (per user) -^        ^
+push to a user's repo - GitHub App webhook --------'  recompute that user
+iOS widget - GET /api/stats?key=<widgetKey> -> Next.js -> JSON (display only)
 ```
 
-- **GitHub App** — installed on all the user's repos; its ONLY job is to POST a
-  signed `push` webhook to the Worker. We do NOT use its installation token /
-  private key. It needs: webhook URL = Worker `/webhook`, a webhook secret,
-  Contents:read permission, Push event subscription.
-- **`worker/src/index.js`** — Cloudflare Worker.
-  - `POST /webhook`: verify HMAC-SHA256 signature (Web Crypto) against
-    `GITHUB_WEBHOOK_SECRET`; on `push`, recompute counts and store raw in KV.
-    Responds 202 fast, recompute runs in `ctx.waitUntil`.
-  - `GET /stats`: read raw counts from KV, compute presentation fields against
-    the CURRENT clock, return stats JSON (the shape the widget expects).
-    `?refresh=1` forces a recompute (optionally gated by `REFRESH_TOKEN`).
-  - Counts commits via GitHub GraphQL `totalCommitContributions` using the user
-    PAT `GH_PAT` (read:user, +repo for private). Stateless recompute.
-- **`worker/wrangler.toml`** — config in `[vars]` (GITHUB_USERNAME,
-  DAILY_TARGET, START_DATE, TIMEZONE) + KV namespace binding `STATS`. Secrets
-  (GH_PAT, GITHUB_WEBHOOK_SECRET, REFRESH_TOKEN) set via `wrangler secret put`.
-- **`widget/commit-clock.js`** — Scriptable (iOS) widget. Reads Worker `/stats`
-  (set `STATS_URL`). Caches last good response. Unchanged stats shape from the
-  earlier cron design.
-- **`docs/webhook-setup.md`** — full setup. **`docs/cron-vs-webhook.md`** —
-  efficiency comparison vs. the old polling design.
+Everything server-side runs on **Vercel** (Next.js App Router); data in
+**Postgres** via **Prisma**. The widget is display-only.
 
-## Key design points / gotchas
+## Stack
 
-- **Raw vs. presentation split:** KV stores only raw counts
-  (`cumulativeActual`, `todayCommits`, `computedForDate`, `updatedAt`). The
-  commit count only changes on push (every push recomputes), so KV is always
-  current. Time-dependent fields (daysElapsed, expected, bank, today reset) are
-  derived in `presentation()` on every read — so midnight rollover works with
-  NO push and NO GitHub call. Verified: next-day-no-push resets today->0 and
-  drops the bank by exactly one day's target.
-- **"Commits" == GitHub `totalCommitContributions`** (green-graph rule), not
-  issues/PRs/reviews.
-- **No bot commits** — Worker writes KV, not git (unlike the old cron design,
-  which committed stats.json back to the repo).
-- **Self-healing:** GitHub retries failed webhook deliveries; a permanently lost
-  one is corrected by the next push (stateless count) or `?refresh=1`.
-- GraphQL caps `contributionsCollection` ranges at 1 year; `commitsAcross()`
-  walks long ranges in <=364-day chunks.
-- Workers ship full ICU, so `Intl.DateTimeFormat` with `timeZone` works for the
-  midnight math.
+- Next.js 14 (App Router, TypeScript), NextAuth v4 + `@next-auth/prisma-adapter`
+  (database sessions), Prisma + Postgres. No CSS framework — `globals.css`.
+
+## Layout (`web/`)
+
+- `prisma/schema.prisma` — `User` (github identity, `dailyTarget`, `startDate`,
+  `timezone`, `widgetKey`, cached `raw*` counts, `installationId`) + NextAuth
+  `Account`/`Session`/`VerificationToken`.
+- `src/lib/db.ts` — Prisma singleton.
+- `src/lib/github.ts` — GraphQL `totalCommitContributions` counting, tz helpers,
+  `computeRaw()`, `presentation()`. Ported from the old Worker.
+- `src/lib/auth.ts` — NextAuth GitHub OAuth; `events.signIn` backfills
+  `githubId`/`githubLogin` and generates `widgetKey`.
+- `src/lib/stats.ts` — `recomputeForUser()` (reads the user's OAuth
+  `access_token` from `Account`, queries GitHub, caches raw counts) and
+  `present()` (raw -> Stats vs. current clock).
+- `src/app/api/auth/[...nextauth]` — NextAuth handler.
+- `src/app/api/github/webhook` — verify HMAC sig (`GITHUB_APP_WEBHOOK_SECRET`),
+  on `push` map `installation.id` -> user -> `recomputeForUser`.
+- `src/app/api/github/setup` — GitHub App install redirect; links
+  `installation_id` to the logged-in user.
+- `src/app/api/stats` — `GET ?key=<widgetKey>` -> per-user Stats JSON (widget).
+- `src/app/api/settings` — POST form; update target/startDate/timezone.
+- `src/app/page.tsx` — landing (logged out) / dashboard (logged in).
+- `widget/commit-clock.js` — Scriptable widget; reads per-user `STATS_URL`.
+
+## Key design points
+
+- **Two GitHub registrations:** an **OAuth App** (login + the token used for the
+  contributions GraphQL query) and a **GitHub App** (per-user push webhooks,
+  notifier only — we don't use its private key). Linked by the install flow.
+- **Raw vs. presentation split:** Postgres caches only raw counts; bank /
+  daysElapsed / today-reset are computed on every read, so midnight rollover
+  works with no push and no GitHub call.
+- **"Commits" == `totalCommitContributions`** (green-graph rule). Public only by
+  default; add `repo` scope in `auth.ts` for private commits.
+- Target/start date/timezone are set on the **website**, not the widget.
+
+## Status / verified
+
+- Deps installed, Prisma client generated, `tsc --noEmit` passes clean.
+- Not yet: `next build` smoke test, real DB / GitHub apps, deploy.
 
 ## History
 
-Originally a polling GitHub Action (cron) that committed `data/stats.json` to
-the repo; the widget read the raw file URL. Replaced with the webhook + Worker
-design for real-time, account-wide, zero-waste updates. Old files are in the
-initial git commit if needed.
+Started as a polling GitHub Action (cron) committing `stats.json`; briefly a
+single-user Cloudflare Worker + KV; now a multi-user Next.js/Vercel app. The
+Worker's logic lives on in `src/lib/github.ts`.

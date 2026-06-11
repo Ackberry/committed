@@ -1,80 +1,77 @@
 # Commit Clock
 
-Track your GitHub commits against a daily target and see how far **ahead** or
-**behind** you are — on an iPhone home-screen widget, updated in real time.
+A web app to track your GitHub commits against a daily target and see how far
+**ahead** or **behind** you are — live on your iPhone home screen.
 
-A **GitHub App** fires a webhook on every push to *any* of your repos. A
-**Cloudflare Worker** verifies it, recomputes your commit stats from the GitHub
-API, and caches them. A **Scriptable** widget on your phone reads those stats.
-Your token lives server-side in the Worker — never on your phone.
+Users sign in with GitHub, install a lightweight GitHub App, set a daily target,
+and get a personal URL for a Scriptable widget. A push to any of their repos
+updates their stats in real time.
 
 ```
-push to ANY repo ─▶ GitHub App ─(signed webhook)─▶ Cloudflare Worker ─▶ Workers KV
-                                                                            │
-                                          Scriptable widget ◀─ GET /stats ──┘
+Browser ─ Sign in with GitHub (OAuth) ─▶ Next.js (Vercel) ─▶ Postgres
+        ─ Install GitHub App (per user) ─┘        ▲
+push to a user's repo ─ GitHub App webhook ───────┘  recompute that user's stats
+iOS widget ─ GET /api/stats?key=<widget key> ─▶ Next.js ─▶ JSON (display only)
 ```
 
-Set it up **once**. New repos are covered automatically — the GitHub App is
-installed account-wide, so every commit you make anywhere counts.
+Everything server-side runs on **Vercel** (the website, GitHub auth, the webhook
+receiver, and the per-user stats API) backed by **Postgres**. The iOS widget is
+the only piece on your phone — it just reads your personal stats URL.
 
 ## What it shows
 
 - **Today** — commits made today vs. your daily target, with a progress bar.
 - **Bank** — your running surplus/deficit. Target 5/day, did 8 today → `+3`,
-  carried forward. The big number is total commits ahead (green) or behind (red)
-  of pace since your start date.
+  carried forward. Green when ahead, red when behind.
 
-The count is recomputed from GitHub on every push, so it's always the true
-total; the time-based math (days elapsed, today's reset at midnight) is computed
-on every read, so the widget stays correct even on days you don't push.
+Commit counts are recomputed from GitHub on every push; the time-based math
+(days elapsed, today's reset at midnight) is computed on every read, so the
+numbers stay correct even on days you don't push.
 
 ## Repository layout
 
 ```
-worker/
-  src/index.js     the Cloudflare Worker (webhook receiver + stats API)
-  wrangler.toml    Worker config (username, target, start date, timezone, KV)
-  package.json     wrangler tooling
+web/                  the Next.js app (the whole backend + website)
+  prisma/schema.prisma data model (users, targets, cached counts, auth tables)
+  src/lib/            db, github commit logic, auth, per-user stats
+  src/app/            pages + API routes (auth, webhook, setup, stats, settings)
 widget/
-  commit-clock.js  the Scriptable iOS widget
+  commit-clock.js     the Scriptable iOS widget (display only)
 docs/
-  webhook-setup.md full step-by-step setup (START HERE)
-  cron-vs-webhook.md  why this design beats a polling cron
+  website-setup.md    full step-by-step setup (START HERE)
+  cron-vs-webhook.md  why real-time webhooks beat a polling cron
 ```
 
 ## Setup
 
-Full instructions are in **[docs/webhook-setup.md](docs/webhook-setup.md)**. In
-short:
+Full instructions: **[docs/website-setup.md](docs/website-setup.md)**. In short:
 
-1. **Deploy the Worker** — `cd worker`, set your config in `wrangler.toml`, add
-   your GitHub PAT and a webhook secret as Worker secrets, `wrangler deploy`.
-2. **Create a GitHub App** — point its webhook at your Worker's `/webhook`, give
-   it the same webhook secret, subscribe to **Push**, install on **all repos**.
-3. **Set up the widget** — paste `widget/commit-clock.js` into Scriptable, set
-   `STATS_URL` to your Worker's `/stats`, add it to your home screen.
+1. **Database** — provision Postgres, set `DATABASE_URL`.
+2. **GitHub OAuth App** — for "Sign in with GitHub".
+3. **GitHub App** — webhook → `/api/github/webhook`, subscribe to **Push**,
+   installable by any account.
+4. **Env + schema** — fill `web/.env`, run `npx prisma db push`.
+5. **Deploy to Vercel** — set Root Directory to `web/`, add env vars, deploy.
 
 ### Set up the iPhone widget
 
-1. Install **[Scriptable](https://apps.apple.com/app/scriptable/id1405459188)**
-   (free) from the App Store.
-2. Open Scriptable, tap **+**, paste the contents of
-   [`widget/commit-clock.js`](widget/commit-clock.js), and name it
-   **Commit Clock**.
-3. Edit the `STATS_URL` constant at the top to your Worker's `/stats` URL.
-4. Tap ▶ to preview it in-app.
-5. Home screen → long-press → **+** → **Scriptable** → add a **Small** or
-   **Medium** widget → long-press it → **Edit Widget** → **Script: Commit Clock**.
+1. Sign in to the deployed site, install the GitHub App, and copy your personal
+   stats URL from the dashboard.
+2. Install **[Scriptable](https://apps.apple.com/app/scriptable/id1405459188)**
+   (free), tap **+**, paste in [`widget/commit-clock.js`](widget/commit-clock.js),
+   and set `STATS_URL` to your personal URL.
+3. Home screen → long-press → **+** → **Scriptable** → add a **Small** or
+   **Medium** widget → **Edit Widget** → **Script: Commit Clock**.
 
-Tapping the widget opens your GitHub profile and pulls the latest stats.
+Tapping the widget opens your dashboard, where the target and start date live.
 
 ## Notes
 
-- **What counts as a commit:** GitHub's `totalCommitContributions` — the same
-  rule as the green contribution graph (commits to default/`gh-pages` branches).
-  Not issues, PRs, or reviews.
-- **Freshness:** data updates within seconds of a push; the *widget face*
+- **What counts as a commit:** GitHub's `totalCommitContributions` — the green
+  contribution-graph rule. Not issues, PRs, or reviews.
+- **Freshness:** data updates within seconds of a push; the widget face
   refreshes on iOS's schedule (or instantly when you tap it).
-- **Cost:** free — Cloudflare's free tier and GitHub Apps cover this easily.
-- **Local testing:** `cd worker && npx wrangler dev` runs the Worker locally;
-  `npx wrangler tail` streams live logs from the deployed Worker.
+- **Cost:** free for a personal/small deployment (Vercel hobby + free Postgres
+  tier + GitHub Apps).
+- **Local dev:** `cd web && npm install && npm run dev`. See the setup guide for
+  testing webhooks locally via a tunnel.

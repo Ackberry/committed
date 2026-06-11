@@ -1,18 +1,19 @@
-// Commit Clock — Scriptable widget
+// Commit Clock — Scriptable widget (display only)
 // ----------------------------------------------------------------------------
 // 1. Install the free "Scriptable" app from the iOS App Store.
-// 2. Open Scriptable, tap "+", paste this entire file in, and name it
-//    "Commit Clock".
-// 3. Set STATS_URL below to your Cloudflare Worker's /stats endpoint.
+// 2. Sign in at the Commit Clock website, connect GitHub, and copy your
+//    personal stats URL from the dashboard.
+// 3. Open Scriptable, tap "+", paste this file in, name it "Commit Clock",
+//    and set STATS_URL below to that personal URL.
 // 4. Long-press your home screen -> "+" -> Scriptable -> add a Small or Medium
-//    widget -> long-press it -> Edit Widget -> Script: "Commit Clock".
+//    widget -> Edit Widget -> Script: "Commit Clock".
 //
-// The widget reads the JSON served by the Worker (which the GitHub App keeps
-// fresh on every push). No token needed on the phone. It caches the last good
-// response so it still shows something if the network hiccups.
+// Your target and start date are set on the website. This widget only displays.
+// Tapping it opens your dashboard. It caches the last good response so it still
+// shows something if the network hiccups.
 // ----------------------------------------------------------------------------
 
-const STATS_URL = "https://commit-clock.YOUR_SUBDOMAIN.workers.dev/stats";
+const STATS_URL = "https://YOUR-APP.vercel.app/api/stats?key=YOUR_WIDGET_KEY";
 
 // --- palette (GitHub dark) --------------------------------------------------
 const BG = new Color("#0d1117");
@@ -25,13 +26,20 @@ const ACCENT = new Color("#58a6ff");
 
 // ----------------------------------------------------------------------------
 
+function siteOrigin() {
+  // Derive the dashboard URL from STATS_URL so tapping the widget opens it.
+  const m = STATS_URL.match(/^(https?:\/\/[^/]+)/);
+  return m ? m[1] : STATS_URL;
+}
+
 async function getStats() {
   const fm = FileManager.local();
   const cachePath = fm.joinPath(fm.cacheDirectory(), "commit-clock.json");
   try {
-    const req = new Request(`${STATS_URL}?t=${Date.now()}`); // bust any cache
+    const req = new Request(`${STATS_URL}&t=${Date.now()}`); // bust any cache
     req.timeoutInterval = 12;
     const data = await req.loadJSON();
+    if (data && data.error) throw new Error(data.error);
     fm.writeString(cachePath, JSON.stringify(data));
     return { data, stale: false };
   } catch (e) {
@@ -76,7 +84,7 @@ function buildWidget(data, stale) {
   const w = new ListWidget();
   w.backgroundColor = BG;
   w.setPadding(14, 16, 14, 16);
-  w.url = `https://github.com/${data.username}`;
+  w.url = siteOrigin();
   w.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
 
   // header
@@ -152,6 +160,7 @@ function errorWidget(message) {
   const w = new ListWidget();
   w.backgroundColor = BG;
   w.setPadding(16, 16, 16, 16);
+  w.url = siteOrigin();
   const t = w.addText("◷ Commit Clock");
   t.font = Font.semiboldSystemFont(12);
   t.textColor = MUTED;
